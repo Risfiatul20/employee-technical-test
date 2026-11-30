@@ -1,7 +1,28 @@
+# Environment / secrets
 .env
+.env.*
+!.env.example
+
+# Python
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Data
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend
 node_modules/
 dist/
 .vite/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# TypeScript build info
+*.tsbuildinfo
