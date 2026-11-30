@@ -50,9 +50,9 @@ class Settings:
 
     llm_mode: str = "auto"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_fallback_model: str = "gemini-2.0-flash"
-    gemini_embedding_model: str = "text-embedding-004"
+    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_fallback_model: str = "gemini-3-flash-preview"
+    gemini_embedding_model: str = "gemini-embedding-001"
     llm_timeout_seconds: int = 25
     jwt_secret_key: str = DEFAULT_JWT_SECRET
     jwt_ttl_minutes: int = 720
@@ -63,23 +63,36 @@ class Settings:
 
     @property
     def resolved_llm_mode(self) -> str:
-        """``live`` only when explicitly requested *and* a key is present."""
-        if self.llm_mode.strip().lower() == "live" and self.gemini_api_key:
-            return "live"
-        return "mock"
+        """``mock`` when forced or key-less; ``live`` for auto/live with a key."""
+        mode = self.llm_mode.strip().lower()
+        if mode == "mock" or not self.gemini_api_key:
+            return "mock"
+        return "live"
 
     @property
     def primary_model(self) -> str:
-        return self.gemini_model.strip() or "gemini-2.5-flash"
+        return self.gemini_model.strip() or "gemini-3.1-flash-lite"
 
     @property
     def fallback_model(self) -> str:
-        return self.gemini_fallback_model.strip() or "gemini-2.0-flash"
+        return self.gemini_fallback_model.strip() or "gemini-3-flash-preview"
 
 
-def gemini_endpoint(model: str, api_key: str) -> str:
-    """Route by key prefix: ``AQ.`` is Vertex AI Express, ``AIza`` is AI Studio."""
+def endpoint_hosts(api_key: str) -> list[str]:
+    """Preferred host first, the other host second.
+
+    Prefixes are a hint, not a guarantee: keys issued as ``AQ.`` can be served by
+    either AI Studio or Vertex Express, so the client falls back across hosts
+    when one answers 403/404 for the key.
+    """
     if api_key.startswith("AQ."):
+        return ["aiplatform", "generativelanguage"]
+    return ["generativelanguage", "aiplatform"]
+
+
+def gemini_endpoint(model: str, api_key: str, host: str | None = None) -> str:
+    host = host or endpoint_hosts(api_key)[0]
+    if host == "aiplatform":
         return (
             "https://aiplatform.googleapis.com/v1/publishers/google/models/"
             f"{model}:generateContent?key={api_key}"
@@ -101,9 +114,9 @@ def build_settings() -> Settings:
     return Settings(
         llm_mode=_env("LLM_MODE", "auto").lower() or "auto",
         gemini_api_key=_env("GEMINI_API_KEY"),
-        gemini_model=_env("GEMINI_MODEL", "gemini-2.5-flash"),
-        gemini_fallback_model=_env("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash"),
-        gemini_embedding_model=_env("GEMINI_EMBEDDING_MODEL", "text-embedding-004"),
+        gemini_model=_env("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+        gemini_fallback_model=_env("GEMINI_FALLBACK_MODEL", "gemini-3-flash-preview"),
+        gemini_embedding_model=_env("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"),
         llm_timeout_seconds=_env_int("LLM_TIMEOUT_SECONDS", 25),
         jwt_secret_key=_env("JWT_SECRET_KEY", DEFAULT_JWT_SECRET),
         jwt_ttl_minutes=_env_int("JWT_TTL_MINUTES", 720),

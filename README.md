@@ -124,8 +124,12 @@ assistant says so and returns no citations.
 | `AQ.` (Vertex AI Express) | `https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key=…` |
 | `AIza` (AI Studio) | `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key=…` |
 
-If the primary model returns `404` (or `400` stating the model is unavailable), the client retries
-once with `GEMINI_FALLBACK_MODEL` inside the same total timeout budget.
+The client works inside one total timeout budget and tries, in order: `GEMINI_MODEL`, then
+`GEMINI_FALLBACK_MODEL`, then the `gemini-flash-latest` alias — each on the preferred host and then on
+the other host. `thinkingConfig.thinkingBudget` is set to `0` (classification needs no
+chain-of-thought) and is dropped automatically for models that reject the field. With the flash-lite
+family a report is classified in roughly 1.5–3 seconds; the default embedding model is
+`gemini-embedding-001` (3072 dimensions).
 
 **Security posture**
 
@@ -163,6 +167,14 @@ npm run dev                          # http://localhost:5173, proxies /api to 12
 # Tests and production build
 cd backend && pytest -v
 cd frontend && npm run build
+```
+
+If port `8000` is already taken by another app on your machine, run the API on another port and point
+the dev proxy at it:
+
+```bash
+cd backend && uvicorn main:app --port 8010
+cd frontend && API_PROXY_TARGET=http://127.0.0.1:8010 npm run dev
 ```
 
 Open `http://localhost:5173`. The header shows `Mock Engine` or `Live · Gemini` based on

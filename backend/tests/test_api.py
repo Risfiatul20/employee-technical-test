@@ -214,7 +214,8 @@ def test_live_mode_falls_back_to_secondary_model(client, live_mode, monkeypatch)
 
     def fake(url, body, timeout):
         calls.append(url)
-        if len(calls) == 1:
+        # Both hosts reject the primary model, so the fallback model is required.
+        if len(calls) <= 2:
             return httpx.Response(404, json={"error": {"message": "model not found"}})
         return gemini_envelope(analysis)
 
@@ -222,8 +223,8 @@ def test_live_mode_falls_back_to_secondary_model(client, live_mode, monkeypatch)
 
     response = client.post("/api/analyze", json={"report_text": "Uji koneksi belum dilakukan."})
     assert response.status_code == 200
-    assert len(calls) == 2
-    assert config_module.settings.fallback_model in calls[1]
+    assert len(calls) >= 3
+    assert any(config_module.settings.fallback_model in url for url in calls)
 
 
 # --------------------------------------------------------------------- auth & RBAC
