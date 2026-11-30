@@ -1,129 +1,225 @@
-# Technical Test — Programmer (AI & Web Developer)
+# AI-Powered Work Report Analyzer
 
-**Durasi: 60 menit** · **Live coding** · AI coding tools boleh dipakai.
+An operations workbench that turns free-text technician reports into four structured buckets —
+**completed**, **in progress**, **pending**, **blockers** — plus the project code. It is built to
+be fact-faithful: it never invents a project ID or a blocker, and a causal sentence becomes both
+a pending task and its blocker.
 
----
+| | |
+| --- | --- |
+| **Live demo** | `https://your-domain.example` (placeholder — deploy with `deploy/nginx.vps.conf`) |
+| **Stack** | Python 3.11 · FastAPI · SQLite · Vite · React 18 · TypeScript |
+| **LLM** | Gemini (Vertex AI Express `AQ.` keys and AI Studio `AIza` keys) with an offline mock engine |
+| **Tests** | 41 backend tests (`pytest`) · production build with `tsc` + Vite |
 
-## Konteks
+### Demo credentials
 
-Perusahaan punya teknisi lapangan yang bekerja berdasarkan Scope of Work (SOW).
-Setiap teknisi menulis laporan pekerjaan dalam bentuk teks bebas. Manajemen ingin
-laporan tersebut dianalisis otomatis oleh AI menjadi data terstruktur:
-
-- pekerjaan selesai
-- pekerjaan berjalan
-- pekerjaan belum dikerjakan
-- kendala
-- rekomendasi tindak lanjut
-
-Contoh laporan ada di [`sample/report.txt`](sample/report.txt).
-
-> Perhatikan: "instalasi 5 unit" **tidak** berarti kelima perangkat berhasil dikonfigurasi.
-> Output harus mencerminkan isi laporan, bukan asumsi.
-
----
-
-## Requirement
-
-**Software**
-
-| Kebutuhan | Versi minimum | Catatan |
+| Role | Email | Password |
 | --- | --- | --- |
-| Python | 3.10 | 3.11 / 3.12 juga boleh |
-| Node.js | 20 (LTS) | termasuk `npm` 10+ |
-| Git | sembarang | opsional, untuk versioning |
-| Editor | - | VS Code / Cursor / dll, bebas |
-| OS | Windows 10 / macOS 12 / Ubuntu 20.04 | apa pun yang bisa jalan Python + Node |
+| Admin | `admin@halcom.local` | `Admin123!` |
+| Technician | `tech@halcom.local` | `Tech123!` |
 
-Tidak perlu Docker, database, atau cloud account.
-
-**Akses & kredensial**
-
-- `LLM_API_KEY` untuk testing: disediakan interviewer lewat environment (limit penggunaan terbatas).
-- `LLM_BASE_URL` dan `LLM_MODEL` mengikuti provider yang dipakai; lihat `.env.example`.
-- Koneksi internet: hanya untuk memanggil endpoint LLM. Dependency sudah bisa di-install dari `requirements.txt` dan `package.json`.
-
-**Pengetahuan yang diasumsikan**
-
-- Python: async/await atau `httpx`/`requests`, class dasar.
-- HTTP: method, header, status code, JSON.
-- React dasar: component, state, fetch.
-- Git dasar (opsional, tidak dinilai).
+Both accounts and two baseline reports (`CIT-30`, `NET-14`) are seeded on first start. Disable or
+change them before exposing the app publicly — they exist for evaluation only.
 
 ---
 
-## Yang sudah disediakan
+## 1. Core contract
 
-| Disediakan                             | Tidak disediakan           |
-| -------------------------------------- | -------------------------- |
-| Python 3.10+ & Node 20+                | Fungsi `call_llm()`        |
-| `backend/` kosong + `requirements.txt` | Endpoint API               |
-| `frontend/` kosong React + Vite + TS   | System prompt              |
-| `sample/report.txt`                    | Pydantic schema / validasi |
-| `.env.example` (LLM_API_KEY, dll)      | Error handling & retry     |
-|                                        | UI aplikasi                |
+`POST /api/analyze` is **public**: no token is required, and an invalid token is treated as a
+guest instead of returning `401`. The response body contains exactly five root keys; metadata
+travels in headers.
 
-Implementasi **semuanya** tugas Anda.
-
----
-
-## Task A — Python & LLM Integration
-
-Backend di `backend/`:
-
-1. REST API yang menerima laporan teks.
-2. Integrasi LLM via HTTP API.
-3. System prompt.
-
-Contoh output yang diharapkan (bentuk boleh berbeda, isi tidak boleh):
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"report_text":"Project: CIT-30. Instalasi access point selesai. Pengujian koneksi jaringan belum dilakukan karena akses ke switch utama belum diberikan oleh tim terkait."}'
+```
 
 ```json
 {
   "project": "CIT-30",
-  "sow": "CIT-30-001",
-  "total_devices": 5,
-  "completed": [
-    { "task": "Instalasi access point", "quantity": 5 },
-    { "task": "Konfigurasi perangkat", "quantity": 4 },
-    { "task": "Dokumentasi instalasi", "quantity": 4 }
-  ],
-  "in_progress": ["Konfigurasi VLAN pada 1 perangkat"],
-  "pending": ["Pengujian koneksi akhir"],
-  "blockers": ["Menunggu akses dari tim network"]
+  "completed": ["Instalasi access point"],
+  "in_progress": ["Konfigurasi VLAN"],
+  "pending": ["Pengujian koneksi jaringan", "Dokumentasi pekerjaan"],
+  "blockers": ["Akses ke switch utama belum diberikan"]
 }
 ```
 
-## Task B — Frontend
+Headers: `X-Report-Id`, `X-LLM-Mode` (`live` / `mock`), and `X-Session-Id` for guest scopes.
 
-Aplikasi React :
+| Condition | Status | `code` |
+| --- | --- | --- |
+| Valid report | `200` | — |
+| Malformed JSON, missing/empty/non-string `report_text`, > 25,000 chars | `400` | `INVALID_INPUT` |
+| Upstream timeout, network error, provider `429`/`5xx` | `503` | `LLM_UNAVAILABLE` |
+| Unparseable or schema-invalid model output | `502` | `LLM_INVALID_RESPONSE` |
 
-- Textarea input laporan + tombol **Analyze**.
-- Integrasi ke backend Anda.
-- Hasil ditampilkan per kategori.
+`report_text` is trimmed, list items are trimmed / deduplicated case-insensitively, and `project`
+is `null` when the report does not state one. `project` is always present as a key.
 
-## Task C — Problem Solving & AI Reliability
+---
 
-## Task D — Improvement
+## 2. Coverage matrix
 
-## Menjalankan
+| Requirement | Where | Status |
+| --- | --- | --- |
+| Core `/api/analyze` contract, guest access | `app/main.py` | Done |
+| Compound sentence → `pending` + `blockers` | `app/llm.py` (prompt + mock rules) | Done |
+| **1. SQLite persistence** (WAL, FK, seed) | `app/db.py`, `app/seed.py` | Done |
+| **2. JWT authentication** | `app/auth.py` | Done |
+| **3. RBAC** (admin / technician / guest) | `app/auth.py`, `app/db.py` | Done |
+| **4. PDF upload + extraction** | `app/pdf_utils.py` | Done |
+| **5. Persistent vector store + RAG** | `app/rag.py` | Done |
+| **6. Persistent chat history** | `app/rag.py`, `app/db.py` | Done |
+| **7. Health endpoint** | `app/main.py` | Done |
+| **8. Docker, compose and VPS nginx** | `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `deploy/` | Done |
+| Frontend workbench (3 views, no login wall) | `frontend/src` | Done |
 
-**Backend**
+---
+
+## 3. API reference
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/analyze` | optional | Analyze report text, persist, index |
+| `POST` | `/api/analyze/pdf` | optional | Analyze an uploaded PDF (`multipart/form-data`, field `file`) |
+| `POST` | `/api/extract-pdf` | — | Extract PDF text for the preview textarea |
+| `POST` | `/api/auth/register` | — | Create a `technician` account |
+| `POST` | `/api/auth/login` | — | `{access_token, token_type, user}` |
+| `GET` | `/api/auth/me` | required | Current user (`401` when missing/invalid) |
+| `GET` | `/api/reports` | optional | Scoped list + summary counts |
+| `GET` | `/api/reports/{id}` | optional | Report detail, including source text |
+| `DELETE` | `/api/reports/{id}` | required | Admin: any · Technician: own only · Guest: `401` |
+| `GET` | `/api/admin/overview` | admin | Totals, completion ratio, blockers by project, counts per user |
+| `POST` | `/api/rag/chat` | optional | Grounded answer with citations |
+| `GET` | `/api/rag/history` | optional | Ordered conversation history |
+| `DELETE` | `/api/rag/history` | optional | Clear the caller's history |
+| `GET` | `/api/health` | — | `{status, database, llm_mode, provider, reports_count}` |
+
+Scoping rules: `admin` sees everything, `technician` sees own reports plus the seeded baseline,
+guests see their `X-Session-Id` reports plus the baseline (seeded reports are never deletable by
+technicians).
+
+RAG retrieval is scoped by the same rules, returns at most four reports, and answers only from
+those chunks. Citations look like `[Report #1 · CIT-30]`; when nothing relevant is found the
+assistant says so and returns no citations.
+
+---
+
+## 4. Engine modes and key security
+
+- `LLM_MODE=auto` (default) — uses Gemini when `GEMINI_API_KEY` is set, otherwise the
+  deterministic mock engine. The app is fully functional offline.
+- `LLM_MODE=mock` — always offline. Rule based, handles Indonesian and English phrasing, and
+  splits causal clauses (`karena`, `terkendala`, `menunggu`, `blocked by`) into `pending` +
+  `blockers`.
+- `LLM_MODE=live` — requires a key. Timeouts, network errors and provider `429/5xx` become `503`;
+  malformed output becomes `502`. Failures are never disguised as success.
+
+**Endpoint routing** is automatic from the key prefix:
+
+| Key prefix | Endpoint |
+| --- | --- |
+| `AQ.` (Vertex AI Express) | `https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key=…` |
+| `AIza` (AI Studio) | `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key=…` |
+
+If the primary model returns `404` (or `400` stating the model is unavailable), the client retries
+once with `GEMINI_FALLBACK_MODEL` inside the same total timeout budget.
+
+**Security posture**
+
+- API keys live only in `backend/.env` (git-ignored) or the platform secret manager. Nothing is
+  exposed to the frontend: the browser only talks to relative `/api/...` paths.
+- No `VITE_*` secret exists, and `dist/` is scanned for keys before release.
+- JWTs are signed with `JWT_SECRET_KEY` (replace the placeholder in production) and expire after
+  `JWT_TTL_MINUTES`; passwords use PBKDF2-SHA256 with a per-user salt.
+- Report text is wrapped in `<work_report>` and retrieved chunks in `<report>`; both are declared
+  untrusted data in the system instruction, so embedded instructions are ignored.
+- Never commit `.env`, `data/` or `*.db`. `.gitignore` already covers them.
+
+---
+
+## 5. Run locally
 
 ```bash
+# Backend
 cd backend
 python -m venv .venv
-.venv\Scripts\activate        # Windows
+source .venv/Scripts/activate        # Windows (Git Bash); use .venv/bin/activate elsewhere
 pip install -r requirements.txt
-copy ..\.env.example .env     # lalu isi LLM_API_KEY
+cp .env.example .env                 # optional: add GEMINI_API_KEY for live mode
 uvicorn main:app --reload --port 8000
 ```
 
-**Frontend**
-
 ```bash
+# Frontend
 cd frontend
 npm install
-npm run dev
+npm run dev                          # http://localhost:5173, proxies /api to 127.0.0.1:8000
 ```
 
-Frontend jalan di `http://localhost:5173`, backend di `http://localhost:8000`.
+```bash
+# Tests and production build
+cd backend && pytest -v
+cd frontend && npm run build
+```
+
+Open `http://localhost:5173`. The header shows `Mock Engine` or `Live · Gemini` based on
+`/api/health`. `Ctrl+Enter` (or `Cmd+Enter`) runs the analysis; guest session IDs and chat history
+persist in `localStorage` and SQLite.
+
+---
+
+## 6. Docker
+
+```bash
+cp backend/.env.example backend/.env     # optional
+docker compose up --build                # UI on http://localhost:8080, API on :8000
+```
+
+The stack uses a named volume (`app-data`) for SQLite. A named volume inherits the image's
+`/app/data` ownership, which keeps the non-root container able to write; bind-mounting a host
+folder instead would require matching UID/GID.
+
+---
+
+## 7. VPS deployment
+
+1. Build and upload the SPA:
+   ```bash
+   cd frontend && npm ci && npm run build
+   sudo mkdir -p /var/www/work-report-analyzer
+   sudo cp -r dist/* /var/www/work-report-analyzer/
+   ```
+2. Run the API on loopback (systemd + uvicorn, or `docker compose up -d backend`), with a real
+   `.env` containing `JWT_SECRET_KEY` and the Gemini key.
+3. Install the nginx site:
+   ```bash
+   sudo cp deploy/nginx.vps.conf /etc/nginx/sites-available/work-report-analyzer
+   sudo ln -s /etc/nginx/sites-available/work-report-analyzer /etc/nginx/sites-enabled/
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+   The config serves `index.html` for SPA routes, proxies `/api/` to `127.0.0.1:8000`, allows
+   `10M` uploads (5 MB PDF limit plus multipart overhead) and sets a 60 s read timeout.
+4. Terminate TLS with certbot and set `CORS_ORIGINS` to your real origin if the UI is served from a
+   different host than the API.
+
+---
+
+## 8. Design and engineering notes
+
+- **Layout** — three focused views (Analyzer, Reports, Ops Assistant) behind a 56 px hairline
+  header. The analyzer is a 42/58 split on desktop and stacked on mobile.
+- **Visual system** — light canvas `#F7F8FA`, white surfaces, 1 px `#E4E7EC` hairlines, slate-black
+  primary action, 8 px cards and 6 px controls. Status colors are muted tints with a 2 px top
+  accent bar; counts and timestamps use tabular numerals in JetBrains Mono.
+- **Motion** — 150–200 ms transitions on `cubic-bezier(0.23, 1, 0.32, 1)`, `active:scale(0.98)` on
+  buttons, copy buttons that flip to “Copied” for 1.8 s, and reduced-motion support.
+- **Resilience** — loading uses matched 2×2 skeletons (no layout shift), errors keep the report
+  text and offer Retry.
+- **Retrieval** — TF-IDF weighted term vectors stored per report plus a coverage score, blended
+  70/30 with Gemini embeddings when available. Chunks are single documents per report; if report
+  volume grows, add chunking and FTS5 before raising `k`.
+- **Schema** — `PRAGMA user_version = 1` is recorded for future migrations; tables are created with
+  `IF NOT EXISTS` and seeding runs only when the database is empty.
