@@ -9,7 +9,7 @@ a pending task and its blocker.
 | --- | --- |
 | **Live demo** | `https://your-domain.example` (placeholder — deploy with `deploy/nginx.vps.conf`) |
 | **Stack** | Python 3.11 · FastAPI · SQLite · Vite · React 18 · TypeScript |
-| **LLM** | Gemini (Vertex AI Express `AQ.` keys and AI Studio `AIza` keys) with an offline mock engine |
+| **LLM** | **Gemini 3.1 Flash Lite** (primary) + **Gemini 3 Flash Preview** (fallback) via Vertex AI Express (`AQ.` keys) & AI Studio (`AIza` keys), with offline mock engine |
 | **Tests** | 41 backend tests (`pytest`) · production build with `tsc` + Vite |
 
 ### Demo credentials
@@ -24,7 +24,210 @@ change them before exposing the app publicly — they exist for evaluation only.
 
 ---
 
-## 1. Core contract
+## 1. Fitur dan Teknologi Utama
+
+### 1.1 Analisis Laporan dengan AI (LLM)
+
+Sistem menggunakan **Google Gemini** untuk menganalisis laporan kerja teknisi dalam format teks bebas dan mengekstraksi informasi menjadi 4 kategori terstruktur:
+
+- **Completed**: Pekerjaan yang sudah selesai
+- **In Progress**: Pekerjaan yang sedang dikerjakan
+- **Pending**: Pekerjaan yang tertunda
+- **Blockers**: Hambatan/kendala yang dihadapi
+- **Project Code**: Kode proyek yang disebutkan dalam laporan
+
+**Teknologi:**
+- **Google Gemini 3.1 Flash Lite** (primary model) - lightweight, fast classification
+- **Gemini 3 Flash Preview** (fallback model) - automatic fallback jika primary unavailable  
+- **Dual endpoint routing**: Vertex AI Express (`AQ.` prefix) & AI Studio (`AIza` prefix)
+- **Fallback chain**: Primary → Fallback → `gemini-flash-latest` alias
+- **Mock engine** untuk mode offline (rule-based, tidak perlu API key)
+- **Prompt engineering** dengan structured output untuk hasil konsisten
+- **Bilingual support**: bahasa Indonesia dan Inggris
+- **Thinking budget**: 0 (classification tidak perlu chain-of-thought)
+
+**Contoh:**
+Input: *"Project: CIT-30. Instalasi access point selesai. Pengujian koneksi jaringan belum dilakukan karena akses ke switch utama belum diberikan."*
+
+Output:
+```json
+{
+  "project": "CIT-30",
+  "completed": ["Instalasi access point"],
+  "pending": ["Pengujian koneksi jaringan"],
+  "blockers": ["Akses ke switch utama belum diberikan"]
+}
+```
+
+---
+
+### 1.2 RAG (Retrieval-Augmented Generation)
+
+**RAG** memungkinkan sistem menjawab pertanyaan berdasarkan laporan yang sudah dianalisis sebelumnya, bukan dari "imajinasi" model AI.
+
+**Cara kerja:**
+1. Setiap laporan yang dianalisis diubah menjadi **vector embedding** (representasi numerik)
+2. Vector disimpan di **vector store** (persistent SQLite)
+3. Saat user bertanya, sistem:
+   - Mencari laporan yang **relevan** dengan pertanyaan (similarity search)
+   - Mengambil maksimal **4 laporan** paling relevan
+   - Memberikan laporan tersebut sebagai **context** ke Gemini
+   - Gemini menjawab **hanya berdasarkan context** yang diberikan
+
+**Teknologi:**
+- **TF-IDF weighted vectors** (keyword-based retrieval)
+- **Gemini embeddings** (gemini-embedding-001, 3072 dimensi) - bukan text-embedding-004
+- **Hybrid retrieval**: 70% TF-IDF + 30% semantic embeddings
+- **Scoped retrieval**: admin lihat semua, technician lihat miliknya, guest lihat session-nya
+- **Citations**: setiap jawaban menyertakan sumber laporan `[Report #1 · CIT-30]`
+- **Fallback chain**: Jika embedding model unavailable, otomatis fallback ke TF-IDF only
+
+**Contoh:**
+Pertanyaan: *"Apa saja kendala di project CIT-30?"*
+Jawaban: *"Kendala yang dihadapi adalah akses ke switch utama belum diberikan [Report #1 · CIT-30]"*
+
+---
+
+### 1.3 Authentication & Authorization (JWT + RBAC)
+
+**JWT (JSON Web Token):**
+- Token berbasis standar JWT (RFC 7519)
+- Signed dengan `JWT_SECRET_KEY` (HMAC-SHA256)
+- Expire setelah `JWT_TTL_MINUTES` (default: 720 menit / 12 jam)
+- Stateless: tidak perlu session storage di server
+
+**RBAC (Role-Based Access Control):**
+- **Admin**: akses penuh (lihat semua laporan, delete any, dashboard overview)
+- **Technician**: lihat laporan sendiri + baseline seeded reports, delete milik sendiri
+- **Guest**: lihat laporan session sendiri + baseline, tidak bisa delete
+
+**Security:**
+- Password di-hash dengan **PBKDF2-SHA256** + per-user salt (100,000 iterations)
+- Input validation ketat (email format, password strength)
+- Token auto-parsed dari header `Authorization: Bearer <token>`
+
+---
+
+### 1.4 PDF Processing
+
+**Upload PDF → Extract text → Analyze**
+
+**Teknologi:**
+- **pypdf** library untuk extract text dari PDF
+- Validasi file: max 5 MB, file extension `.pdf`
+- Mendukung PDF dengan text layer (bukan scanned image)
+- Text hasil extract langsung di-feed ke LLM untuk analisis
+
+**Flow:**
+1. User upload PDF via `/api/analyze/pdf`
+2. Backend extract text dengan `pypdf`
+3. Text dianalisis oleh Gemini (sama seperti text input)
+4. Hasil disimpan dengan metadata `source_type: "pdf"` dan `source_filename`
+
+---
+
+### 1.5 Database (SQLite + WAL)
+
+**Teknologi:**
+- **SQLite** sebagai database (lightweight, serverless, embedded)
+- **WAL mode** (Write-Ahead Logging): concurrent reads saat write, faster performance
+- **Foreign Key constraints** untuk data integrity
+- **Schema versioning** dengan `PRAGMA user_version = 1` untuk future migrations
+
+**Tables:**
+- `users`: data user (id, name, email, password_hash, role, created_at)
+- `reports`: laporan yang sudah dianalisis (id, user_id, session_id, report_text, analysis JSON, llm_mode, created_at)
+- `report_vectors`: vector embeddings untuk RAG (report_id, tfidf_vector, gemini_embedding)
+- `chat_messages`: history chat RAG (id, user_id, session_id, role, content, created_at)
+
+**Seeding:**
+- 2 demo users (admin & technician) dengan password default
+- 2 baseline reports (CIT-30 & NET-14) untuk testing
+- Hanya seed jika database kosong (idempotent)
+
+---
+
+### 1.6 Frontend (React + TypeScript + Vite)
+
+**Stack:**
+- **React 18** (UI library dengan hooks)
+- **TypeScript** (type-safe JavaScript)
+- **Vite** (fast build tool, HMR)
+- **No UI framework**: custom CSS, clean dan minimal
+
+**3 Views:**
+1. **Analyzer**: input text/PDF → analyze → show result
+2. **Reports**: list semua laporan dengan filter & detail
+3. **Ops Assistant**: RAG chat interface dengan citation
+
+**Features:**
+- **Guest mode**: tidak perlu login, session di localStorage
+- **Keyboard shortcuts**: `Ctrl+Enter` atau `Cmd+Enter` untuk analyze
+- **Copy result**: 1-click copy JSON result
+- **Loading states**: skeleton loading tanpa layout shift
+- **Error handling**: retry button, error message jelas
+- **Responsive**: desktop (split layout) & mobile (stacked)
+
+---
+
+### 1.7 Deployment (Docker + Nginx)
+
+**Docker Compose:**
+- **Backend container**: Python 3.11, uvicorn, FastAPI
+- **Frontend container**: Nginx serve static files (Vite build output)
+- **Named volume**: `app-data` untuk SQLite persistence
+- Port mapping: backend `:8000`, frontend `:8080`
+
+**Nginx (VPS):**
+- Serve SPA dari `/var/www/work-report-analyzer`
+- Proxy `/api/*` ke backend `127.0.0.1:8000`
+- Max upload 10 MB (untuk PDF)
+- Read timeout 60s (untuk LLM processing)
+- TLS termination dengan certbot (Let's Encrypt)
+
+---
+
+### 1.8 Testing
+
+**Backend Testing (pytest):**
+- **41 test cases** mencakup:
+  - API endpoints (analyze, auth, reports, RAG, admin)
+  - LLM mock engine (offline testing)
+  - PDF extraction
+  - Database operations (CRUD, scoping)
+  - Error handling (400, 401, 403, 404, 502, 503)
+  - RBAC authorization
+
+**Coverage:**
+- Happy path & edge cases
+- Input validation
+- Authentication & authorization
+- LLM failure scenarios (timeout, invalid response)
+
+---
+
+### 1.9 Monitoring & Health Check
+
+**Health Endpoint** (`/api/health`):
+```json
+{
+  "status": "ok",
+  "database": "ok",
+  "llm_mode": "live",
+  "provider": "gemini",
+  "reports_count": 15
+}
+```
+
+**Checks:**
+- Database connectivity
+- LLM mode (live/mock/auto)
+- Total reports count
+- Status: `ok` atau `degraded`
+
+---
+
+## 2. Core contract
 
 `POST /api/analyze` is **public**: no token is required, and an invalid token is treated as a
 guest instead of returning `401`. The response body contains exactly five root keys; metadata
@@ -60,7 +263,7 @@ is `null` when the report does not state one. `project` is always present as a k
 
 ---
 
-## 2. Coverage matrix
+## 3. Coverage matrix
 
 | Requirement | Where | Status |
 | --- | --- | --- |
@@ -78,7 +281,7 @@ is `null` when the report does not state one. `project` is always present as a k
 
 ---
 
-## 3. API reference
+## 4. API reference
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
@@ -107,7 +310,7 @@ assistant says so and returns no citations.
 
 ---
 
-## 4. Engine modes and key security
+## 5. Engine modes and key security
 
 - `LLM_MODE=auto` (default) — uses Gemini when `GEMINI_API_KEY` is set, otherwise the
   deterministic mock engine. The app is fully functional offline.
@@ -116,6 +319,14 @@ assistant says so and returns no citations.
   `blockers`.
 - `LLM_MODE=live` — requires a key. Timeouts, network errors and provider `429/5xx` become `503`;
   malformed output becomes `502`. Failures are never disguised as success.
+
+**Model Configuration:**
+- **Primary Model**: `GEMINI_MODEL=gemini-3.1-flash-lite` (default, fast & efficient)
+- **Fallback Model**: `GEMINI_FALLBACK_MODEL=gemini-3-flash-preview` (auto-retry on 404)
+- **Embedding Model**: `GEMINI_EMBEDDING_MODEL=gemini-embedding-001` (3072 dimensions for RAG)
+- **Fallback Chain**: Primary → Fallback → `gemini-flash-latest` alias
+- **Thinking Config**: `thinkingBudget: 0` (classification task, no chain-of-thought needed)
+- **Timeout**: `LLM_TIMEOUT_SECONDS=25` (total budget across all retry attempts)
 
 **Endpoint routing** is automatic from the key prefix:
 
@@ -127,9 +338,12 @@ assistant says so and returns no citations.
 The client works inside one total timeout budget and tries, in order: `GEMINI_MODEL`, then
 `GEMINI_FALLBACK_MODEL`, then the `gemini-flash-latest` alias — each on the preferred host and then on
 the other host. `thinkingConfig.thinkingBudget` is set to `0` (classification needs no
-chain-of-thought) and is dropped automatically for models that reject the field. With the flash-lite
-family a report is classified in roughly 1.5–3 seconds; the default embedding model is
-`gemini-embedding-001` (3072 dimensions).
+chain-of-thought) and is dropped automatically for models that reject the field. 
+
+**Performance:**
+- Classification typically completes in **1.5–3 seconds** with flash-lite family
+- Embedding generation (RAG indexing) uses `gemini-embedding-001` (3072 dimensions)
+- Graceful fallback to TF-IDF-only retrieval if embedding model unavailable
 
 **Security posture**
 
@@ -144,7 +358,7 @@ family a report is classified in roughly 1.5–3 seconds; the default embedding 
 
 ---
 
-## 5. Run locally
+## 6. Run locally
 
 ```bash
 # Backend
@@ -183,7 +397,7 @@ persist in `localStorage` and SQLite.
 
 ---
 
-## 6. Docker
+## 7. Docker
 
 ```bash
 cp backend/.env.example backend/.env     # optional
@@ -196,7 +410,7 @@ folder instead would require matching UID/GID.
 
 ---
 
-## 7. VPS deployment
+## 8. VPS deployment
 
 1. Build and upload the SPA:
    ```bash
@@ -219,7 +433,7 @@ folder instead would require matching UID/GID.
 
 ---
 
-## 8. Design and engineering notes
+## 9. Design and engineering notes
 
 - **Layout** — three focused views (Analyzer, Reports, Ops Assistant) behind a 56 px hairline
   header. The analyzer is a 42/58 split on desktop and stacked on mobile.
